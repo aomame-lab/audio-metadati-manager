@@ -9,6 +9,7 @@ import tempfile
 from mutagen.easyid3 import EasyID3
 from mutagen.mp3 import MP3
 from mutagen.flac import FLAC
+from mutagen.oggopus import OggOpus
 from mutagen.mp4 import MP4
 from mutagen.id3 import ID3, APIC
 from mutagen.flac import Picture
@@ -16,7 +17,7 @@ from mutagen.mp4 import MP4Cover
 
 ansi_escape = re.compile(r'\x1B\[[0-?]*[ -/]*[@-~]')
 
-SUPPORTED = (".mp3", ".flac", ".m4a")
+SUPPORTED = (".mp3", ".flac", ".m4a", ".opus")
 COVER_EXTS = (".jpg", ".jpeg")
 EXTERNAL_COVER_STEM = "cover"
 LEGACY_EXTERNAL_COVER_STEM = "cpver"
@@ -54,6 +55,9 @@ def read_title(path):
         elif ext == ".m4a":
             audio = MP4(path)
             return clean_text(audio.get("\xa9nam", [""])[0])
+        elif ext == ".opus":
+            audio = OggOpus(path)
+            return clean_text(audio.get("title", [""])[0])
     except Exception:
         pass
     return ""
@@ -97,6 +101,17 @@ def save_tags(path, title, artist, album, album_artist, year, track, total, genr
         audio["\xa9day"] = [year]
         audio["\xa9gen"] = [genre]
         audio["trkn"] = [(track, total)]
+        audio.save()
+    elif ext == ".opus":
+        audio = OggOpus(path)
+        audio["title"] = [title]
+        audio["artist"] = [artist]
+        audio["album"] = [album]
+        audio["albumartist"] = [album_artist]
+        audio["date"] = [year]
+        audio["genre"] = [genre]
+        audio["tracknumber"] = [str(track)]
+        audio["totaltracks"] = [str(total)]
         audio.save()
 
 
@@ -214,6 +229,9 @@ def read_artist(path):
         elif ext == ".m4a":
             audio = MP4(path)
             return clean_text(audio.get("\xa9ART", [""])[0])
+        elif ext == ".opus":
+            audio = OggOpus(path)
+            return clean_text(audio.get("artist", [""])[0])
     except Exception:
         pass
     return ""
@@ -231,6 +249,9 @@ def read_album(path):
         elif ext == ".m4a":
             audio = MP4(path)
             return clean_text(audio.get("\xa9alb", [""])[0])
+        elif ext == ".opus":
+            audio = OggOpus(path)
+            return clean_text(audio.get("album", [""])[0])
     except Exception:
         pass
     return ""
@@ -249,6 +270,9 @@ def read_tracknumber(path):
             audio = MP4(path)
             tck = audio.get("trkn", [(0, 1)])
             return clean_text(str(tck[0][0]))
+        elif ext == ".opus":
+            audio = OggOpus(path)
+            return clean_text(audio.get("tracknumber", ["0"])[0])
     except Exception:
         pass
     return ""
@@ -267,6 +291,9 @@ def read_total_tracks(path):
             audio = MP4(path)
             tck = audio.get("trkn", [(0, 1)])
             return clean_text(str(tck[0][1]))
+        elif ext == ".opus":
+            audio = OggOpus(path)
+            return clean_text(audio.get("totaltracks", ["1"])[0])
     except Exception:
         pass
     return "1"
@@ -284,6 +311,9 @@ def read_year(path):
         elif ext == ".m4a":
             audio = MP4(path)
             return clean_text(audio.get("\xa9day", [""])[0])
+        elif ext == ".opus":
+            audio = OggOpus(path)
+            return clean_text(audio.get("date", [""])[0])
     except Exception:
         pass
     return ""
@@ -301,6 +331,9 @@ def read_genre(path):
         elif ext == ".m4a":
             audio = MP4(path)
             return clean_text(audio.get("\xa9gen", [""])[0])
+        elif ext == ".opus":
+            audio = OggOpus(path)
+            return clean_text(audio.get("genre", [""])[0])
     except Exception:
         pass
     return ""
@@ -317,6 +350,9 @@ def read_duration(path):
             return round(audio.info.length, 1)
         elif ext == ".m4a":
             audio = MP4(path)
+            return round(audio.info.length, 1)
+        elif ext == ".opus":
+            audio = OggOpus(path)
             return round(audio.info.length, 1)
     except Exception:
         pass
@@ -335,6 +371,9 @@ def read_album_artist(path):
         elif ext == ".m4a":
             audio = MP4(path)
             return clean_text(audio.get("aART", [""])[0])
+        elif ext == ".opus":
+            audio = OggOpus(path)
+            return clean_text(audio.get("albumartist", [""])[0])
     except Exception:
         pass
     return ""
@@ -628,6 +667,13 @@ def _embedded_cover_info(path):
             if covr:
                 mime = "image/jpeg" if covr[0].imageformat == MP4Cover.FORMAT_JPEG else "image/png"
                 return {"data": bytes(covr[0]), "mime": mime}
+        elif ext == ".opus":
+            audio = OggOpus(path)
+            frames = audio.get("metadata_block_picture") or []
+            if frames:
+                pic = Picture(base64.b64decode(frames[0]))
+                if pic.data:
+                    return {"data": pic.data, "mime": pic.mime or "image/jpeg"}
     except Exception:
         pass
     return None
@@ -677,6 +723,15 @@ def set_embedded_cover(path, image_path):
         audio = MP4(path)
         audio["covr"] = [MP4Cover(data, imageformat=MP4Cover.FORMAT_JPEG)]
         audio.save()
+    elif ext == ".opus":
+        audio = OggOpus(path)
+        pic = Picture()
+        pic.type = 3
+        pic.mime = "image/jpeg"
+        pic.desc = "Cover"
+        pic.data = data
+        audio["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
+        audio.save()
     else:
         raise ValueError(f"Unsupported audio format: {ext}")
 
@@ -701,6 +756,11 @@ def remove_embedded_cover(path):
         audio = MP4(path)
         if audio.tags and "covr" in audio.tags:
             del audio.tags["covr"]
+            audio.save()
+    elif ext == ".opus":
+        audio = OggOpus(path)
+        if audio.get("metadata_block_picture"):
+            del audio["metadata_block_picture"]
             audio.save()
 
 

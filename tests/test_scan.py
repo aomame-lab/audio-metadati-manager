@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -26,10 +27,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 try:
     import core
+    from mutagen.ogg import OggPage
     from core import (
         get_music_files, track_info, cli_command, find_covers,
         read_embedded_cover_b64, save_full, update_external_cover,
-        save_album_cover,
+        save_album_cover, save_tags, set_embedded_cover,
+        remove_embedded_cover, has_embedded_cover,
     )
 except ModuleNotFoundError as exc:                     # pragma: no cover
     print("mutagen is required: {}".format(exc))
@@ -83,6 +86,44 @@ def make_mp3(path: str, title: str = "") -> str:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as handle:
         handle.write(_id3v23(title) + FRAME * 40)
+    return path
+
+
+OPUS_SERIAL = 0x4F505553                       # "OPUS"
+OPUS_PRE_SKIP = 312                            # samples discarded at start (Opus)
+
+
+def _opus_page(packets, sequence, position=0, first=False, last=False):
+    page = OggPage()
+    page.version = 0
+    page.serial = OPUS_SERIAL
+    page.sequence = sequence
+    page.position = position
+    page.packets = list(packets)
+    page.complete = True
+    page.first = first
+    page.last = last
+    return page.write()
+
+
+def make_opus(path: str, duration: float = 1.5, vendor: bytes = b"amm-test") -> str:
+    """Build a structurally valid Ogg Opus file (OpusHead + OpusTags + audio).
+
+    Mutagen never decodes the audio payload, so a minimal packet is enough while
+    the last page's granule position defines the reported duration.
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    head = b"OpusHead" + struct.pack("<BBHIhB", 1, 1, OPUS_PRE_SKIP, 48000, 0, 0)
+    tags = (b"OpusTags" + struct.pack("<I", len(vendor)) + vendor
+            + struct.pack("<I", 0))
+    granule = OPUS_PRE_SKIP + int(round(duration * 48000))
+    data = (
+        _opus_page([head], 0, position=0, first=True)
+        + _opus_page([tags], 1, position=0)
+        + _opus_page([b"\xf8\xff\xfe"], 2, position=granule, last=True)
+    )
+    with open(path, "wb") as handle:
+        handle.write(data)
     return path
 
 
@@ -481,6 +522,114 @@ class ScanPipelineTest(unittest.TestCase):
         result = json.loads(cli_command("list_tracks", self.root("empty")))
         self.assertTrue(result["success"])
         self.assertEqual([], result["tracks"])
+
+
+class OpusSupportTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="amm-opus-test-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def root(self, name="root"):
+        path = os.path.join(self.tmp, name)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def test_opus_is_discovered_by_scan(self):
+        root = self.root()
+        make_opus(os.path.join(root, "a.opus"))
+        make_opus(os.path.join(root, "Album", "b.opus"))
+        make_mp3(os.path.join(root, "c.mp3"))
+
+        names = sorted(os.path.basename(f) for f in get_music_files(root))
+        self.assertEqual(["a.opus", "b.opus", "c.mp3"], names)
+
+    def test_opus_metadata_roundtrip_and_duration(self):
+        path = make_opus(os.path.join(self.root(), "track.opus"), duration=2.0)
+
+        save_tags(path, "Title", "Artist", "Album", "Album Artist",
+                  "2024", 3, 12, "Rock")
+
+        info = track_info(path)
+        self.assertEqual("Title", info["title"])
+        self.assertEqual("Artist", info["artist"])
+        self.assertEqual("Album", info["album"])
+        self.assertEqual("Album Artist", info["album_artist"])
+        self.assertEqual("2024", info["year"])
+        self.assertEqual("Rock", info["genre"])
+        self.assertEqual("3", info["tracknumber"])
+        self.assertEqual("12", info["total"])
+        self.assertEqual(2.0, info["duration"])
+        self.assertEqual(".opus", info["extension"])
+
+    def test_opus_cover_insert_read_replace_remove(self):
+        folder = self.root("album")
+        path = make_opus(os.path.join(folder, "01.opus"))
+        first = write_bytes(os.path.join(folder, "front.jpg"), JPEG_OLD)
+        second = write_bytes(os.path.join(folder, "back.jpg"), JPEG_NEW)
+
+        self.assertFalse(has_embedded_cover(path), "no cover yet")
+
+        set_embedded_cover(path, first)
+        self.assertTrue(has_embedded_cover(path))
+        embedded = read_embedded_cover_b64(path)
+        self.assertIsNotNone(embedded)
+        self.assertEqual(JPEG_OLD, base64.b64decode(embedded["data"]))
+        self.assertIn(embedded["mime"], ("image/jpeg", "image/jpg"))
+
+        set_embedded_cover(path, second)
+        replaced = read_embedded_cover_b64(path)
+        self.assertEqual(JPEG_NEW, base64.b64decode(replaced["data"]),
+                         "replacing keeps a single, updated cover")
+
+        remove_embedded_cover(path)
+        self.assertFalse(has_embedded_cover(path))
+        self.assertIsNone(read_embedded_cover_b64(path))
+
+    def test_opus_cover_errors_are_not_swallowed(self):
+        folder = self.root("errors")
+        path = make_opus(os.path.join(folder, "01.opus"))
+        not_jpeg = write_bytes(os.path.join(folder, "front.png"), b"not-a-jpeg")
+
+        with self.assertRaises(ValueError):
+            set_embedded_cover(path, not_jpeg)
+        with self.assertRaises(ValueError):
+            set_embedded_cover(path, os.path.join(folder, "missing.jpg"))
+        self.assertFalse(has_embedded_cover(path))
+
+    def test_opus_save_full_embeds_and_removes_cover(self):
+        folder = self.root("save-full")
+        path = make_opus(os.path.join(folder, "01.opus"))
+        selected = write_bytes(os.path.join(folder, "front.jpg"), JPEG_NEW)
+
+        save_full(path, "Song", "Artist", "Album", "Artist", "2024",
+                  1, 1, "Pop", selected)
+        self.assertEqual(JPEG_NEW, read_bytes(os.path.join(folder, "cover.jpeg")))
+        embedded = read_embedded_cover_b64(path)
+        self.assertEqual(JPEG_NEW, base64.b64decode(embedded["data"]))
+
+        save_full(path, "Song", "Artist", "Album", "Artist", "2024",
+                  1, 1, "Pop", "__remove__")
+        self.assertFalse(has_embedded_cover(path))
+
+    def test_opus_album_cover_embeds_into_every_track(self):
+        album = self.root("opus-album")
+        tracks = [
+            make_opus(os.path.join(album, "01.opus")),
+            make_opus(os.path.join(album, "02.opus")),
+        ]
+        selected = write_bytes(os.path.join(album, "front.jpg"), JPEG_NEW)
+
+        result = save_album_cover(selected, tracks)
+
+        self.assertTrue(result["success"], result)
+        self.assertEqual(2, len(result["saved"]))
+        self.assertEqual(JPEG_NEW, read_bytes(os.path.join(album, "cover.jpeg")))
+        for track in tracks:
+            embedded = read_embedded_cover_b64(track)
+            self.assertIsNotNone(embedded)
+            self.assertEqual(JPEG_NEW, base64.b64decode(embedded["data"]))
 
 
 if __name__ == "__main__":

@@ -117,6 +117,7 @@
                     <option value=".mp3">MP3</option>
                     <option value=".flac">FLAC</option>
                     <option value=".m4a">M4A</option>
+                    <option value=".opus">Opus</option>
                 </select>
 
                 <select id="filterStatus" class="form-select form-select-sm w-auto" aria-label="Status filter">

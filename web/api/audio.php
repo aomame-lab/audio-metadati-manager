@@ -24,6 +24,7 @@ $mimeTypes = [
     'mp3'  => 'audio/mpeg',
     'flac' => 'audio/flac',
     'm4a'  => 'audio/mp4',
+    'opus' => 'audio/ogg',
 ];
 $mime = $mimeTypes[$ext] ?? 'application/octet-stream';
 
