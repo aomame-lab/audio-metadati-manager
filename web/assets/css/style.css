@@ -391,7 +391,14 @@ body {
 }
 .table-tracks tbody tr.track-row.dirty-row { background: rgba(200, 162, 76, 0.06); }
 
-.col-check { width: 36px; }
+.col-check { width: 28px; }
+.table-tracks thead th.col-check,
+.table-tracks tbody td.col-check,
+.track-list-compact td.tv-check-cell,
+.tv-check-cell {
+    padding-left: 0.4rem;
+    padding-right: 0.4rem;
+}
 .col-cover { width: 58px; }
 .col-num { width: 46px; }
 .col-dur { width: 84px; }

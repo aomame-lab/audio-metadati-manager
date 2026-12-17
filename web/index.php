@@ -318,6 +318,164 @@
                 <div class="modal-footer">
                     <button type="button" class="btn btn-outline-secondary" id="bulkCancelBtn" data-bs-dismiss="modal">Annulla</button>
                     <button type="button" class="btn btn-gold" id="bulkApplyBtn"><i class="bi bi-check2-circle me-1"></i>Salva modifiche</button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="bulkConvertBtn" disabled>
+                        <i class="bi bi-arrow-repeat me-1"></i>Converti selezionati
+                    </button>
+                    <button type="button" class="btn btn-outline-danger btn-sm" id="bulkDeleteBtn" disabled>
+                        <i class="bi bi-trash3 me-1"></i>Elimina selezionati
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ======= CONVERT MODAL ======= -->
+    <div class="modal fade" id="convertModal" tabindex="-1" aria-labelledby="convertModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="convertModalLabel"><i class="bi bi-arrow-repeat"></i> Converti audio</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-muted small mb-3">
+                        Le conversioni saranno applicate a <strong id="convertCount">0</strong> traccia/e selezionata/e.
+                        I file convertiti verranno salvati nella stessa cartella dell'originale.
+                    </p>
+
+                    <div id="convertWarning" class="alert alert-warning d-none mb-3" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill me-2"></i>
+                        <strong>Attenzione:</strong> conversione da formato lossy a lossy: la qualità audio potrebbe ridursi.
+                    </div>
+
+                    <form id="convertForm" novalidate>
+                        <div class="row g-3">
+                            <div class="col-12">
+                                <label class="form-label" for="convertFormat">Formato di destinazione</label>
+                                <select class="form-select" id="convertFormat">
+                                    <option value="mp3">MP3 (libmp3lame)</option>
+                                    <option value="flac">FLAC (lossless)</option>
+                                    <option value="m4a">M4A / AAC</option>
+                                    <option value="opus">OPUS</option>
+                                    <option value="wav">WAV (PCM, senza metadati)</option>
+                                </select>
+                            </div>
+
+                            <div class="col-6" id="convertBitrateGroup">
+                                <label class="form-label" for="convertBitrate">Bitrate</label>
+                                <select class="form-select" id="convertBitrate">
+                                    <option value="64k">64 kbps</option>
+                                    <option value="128k" selected>128 kbps</option>
+                                    <option value="192k">192 kbps</option>
+                                    <option value="256k">256 kbps</option>
+                                    <option value="320k">320 kbps</option>
+                                </select>
+                            </div>
+
+                            <div class="col-6" id="convertQualityGroup" style="display:none;">
+                                <label class="form-label" for="convertQuality">Qualità VBR (MP3)</label>
+                                <select class="form-select" id="convertQuality">
+                                    <option value="0">0 - massima qualità</option>
+                                    <option value="2" selected>2 - alta qualità</option>
+                                    <option value="4">4 - media qualità</option>
+                                    <option value="6">6 - bassa qualità</option>
+                                    <option value="9">9 - minima qualità</option>
+                                </select>
+                            </div>
+
+                            <div class="col-12" id="convertCoverGroup">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" id="convertEmbedCover" checked>
+                                    <label class="form-check-label" for="convertEmbedCover">
+                                        Trasferisci la copertina incorporata (se supportata)
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+                    </form>
+                </div>
+                <div class="modal-footer">
+                    <div id="convertProgress" class="d-none me-auto">
+                        <div class="progress" style="height: 8px; width: 200px; margin-bottom: 0;">
+                            <div class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width: 0%"></div>
+                        </div>
+                        <span class="text-muted small ms-2" id="convertProgressText">0 / 0</span>
+                    </div>
+                    <button type="button" class="btn btn-outline-secondary" id="convertCancelBtn" data-bs-dismiss="modal">Annulla</button>
+                    <button type="button" class="btn btn-gold" id="convertApplyBtn"><i class="bi bi-arrow-repeat me-1"></i>Avvia conversione</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ======= CONVERT RESULTS MODAL ======= -->
+    <div class="modal fade" id="convertResultsModal" tabindex="-1" aria-labelledby="convertResultsModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="convertResultsModalLabel"><i class="bi bi-arrow-repeat"></i> Risultati conversione</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="convertResultsSummary" class="mb-3"></div>
+                    <div id="convertResultsList"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Chiudi</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ======= DELETE MODAL ======= -->
+    <div class="modal fade" id="deleteModal" tabindex="-1" aria-labelledby="deleteModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="deleteModalLabel"><i class="bi bi-trash3"></i> Elimina tracce selezionate</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-muted small mb-3">
+                        Le modifiche saranno applicate a <strong id="deleteCount">0</strong> traccia/e selezionata/e.
+                    </p>
+
+                    <div id="deleteWarning" class="alert alert-danger mb-3" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill me-2"></i>
+                        <strong>Attenzione:</strong> l'eliminazione è <strong>definitiva e non reversibile</strong>.
+                        I file saranno rimossi dal disco.
+                    </div>
+
+                    <div id="deletePlayingWarning" class="alert alert-warning d-none mb-3" role="alert">
+                        <i class="bi bi-megaphone me-2"></i>
+                        Una delle tracce selezionate è <strong>attualmente in riproduzione</strong>.
+                        La riproduzione verrà interrotta se l'eliminazione riuscirà.
+                    </div>
+
+                    <div id="deleteList" class="mb-3"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" id="deleteCancelBtn" data-bs-dismiss="modal">Annulla</button>
+                    <button type="button" class="btn btn-danger" id="deleteApplyBtn"><i class="bi bi-trash3 me-1"></i>Elimina definitivamente</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ======= DELETE RESULTS MODAL ======= -->
+    <div class="modal fade" id="deleteResultsModal" tabindex="-1" aria-labelledby="deleteResultsModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="deleteResultsModalLabel"><i class="bi bi-trash3"></i> Risultati eliminazione</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="deleteResultsSummary" class="mb-3"></div>
+                    <div id="deleteResultsList"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Chiudi</button>
                 </div>
             </div>
         </div>

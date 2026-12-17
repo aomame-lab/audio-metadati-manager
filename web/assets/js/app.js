@@ -19,11 +19,18 @@
         filterFormat: 'all',
         filterStatus: 'all',
         busy: false,
-        viewMode: 'artists',        // 'artists' (Artist->Album->Track) | 'tracks' (flat list)
-        expandedArtists: new Set(), // artist keys currently expanded
-        expandedAlbums: new Set(),  // album keys currently expanded
-        totals: { artists: 0, albums: 0 }, // computed on the WHOLE library, not on filters
-    };
+    viewMode: 'artists',        // 'artists' (Artist->Album->Track) | 'tracks' (flat list)
+    expandedArtists: new Set(), // artist keys currently expanded
+    expandedAlbums: new Set(),  // album keys currently expanded
+    totals: { artists: 0, albums: 0 }, // computed on the WHOLE library, not on filters
+    converting: new Map(),      // path -> {status: 'pending'|'done'|'error', output?: string, error?: string}
+    convertBusy: false,
+    deleting: new Map(),        // path -> {status: 'pending'|'done'|'error', error?: string}
+    deleteBusy: false,
+};
+
+let convertPaths = [];          // path del file (o dei file) nel modale di conversione attualmente aperto
+let deletePaths = [];           // path del file (o dei file) nel modale di eliminazione attualmente aperto
 
     /* ---------- Music folders dialog state ---------- */
     const foldersState = {
@@ -1234,6 +1241,16 @@ for (const t of state.tracks) {
         btn.classList.toggle('btn-gold', n > 0);
         btn.classList.toggle('btn-outline-secondary', n === 0);
         btn.disabled = isBusy();
+
+        const bulkConvertBtn = $('#bulkConvertBtn');
+        bulkConvertBtn.disabled = n === 0 || isBusy() || state.convertBusy;
+        bulkConvertBtn.classList.toggle('btn-gold', n > 0 && !state.convertBusy);
+        bulkConvertBtn.classList.toggle('btn-outline-secondary', n === 0 || state.convertBusy);
+
+        const bulkDeleteBtn = $('#bulkDeleteBtn');
+        bulkDeleteBtn.disabled = n === 0 || isBusy() || state.deleteBusy;
+        bulkDeleteBtn.classList.toggle('btn-danger', n > 0 && !state.deleteBusy);
+        bulkDeleteBtn.classList.toggle('btn-outline-danger', n === 0 || state.deleteBusy);
     }
 
     /* ---------- Details ---------- */
@@ -1298,6 +1315,8 @@ for (const t of state.tracks) {
                 <div class="col-12 d-grid gap-2">
                     <button type="button" class="btn btn-gold btn-save" data-action="save"><i class="bi bi-cloud-arrow-up me-1"></i>Save Changes</button>
                     <button type="button" class="btn btn-outline-secondary btn-reset ${isDirty ? '' : 'd-none'}" data-action="reset"><i class="bi bi-arrow-counterclockwise me-1"></i>Discard Changes</button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm btn-single-convert" data-action="convert"><i class="bi bi-arrow-repeat me-1"></i>Converti</button>
+                    <button type="button" class="btn btn-outline-danger btn-sm btn-single-delete" data-action="delete"><i class="bi bi-trash3 me-1"></i>Elimina</button>
                 </div>
             </div>`;
     }
@@ -1324,6 +1343,15 @@ for (const t of state.tracks) {
             });
         }
 
+        const convertBtn = container.querySelector('[data-action="convert"]');
+        if (convertBtn) {
+            convertBtn.addEventListener('click', () => openConvertModalForPath(path));
+        }
+
+        const deleteBtn = container.querySelector('[data-action="delete"]');
+        if (deleteBtn) {
+            deleteBtn.addEventListener('click', () => openDeleteModalForPath(path));
+        }
     }
 
     function showDetails(path, force) {
@@ -2060,6 +2088,365 @@ for (const t of state.tracks) {
         bootstrap.Modal.getInstance('#bulkModal').hide();
     }
 
+    /* ---------- Convert ---------- */
+    function openConvertModal(paths = null) {
+        if (paths === null) {
+            paths = [...state.selected];
+        }
+        convertPaths = paths;
+        const count = paths.length;
+        if (count === 0) return;
+        $('#convertCount').textContent = count;
+
+        // Reset form
+        $('#convertFormat').value = 'mp3';
+        $('#convertBitrate').value = '128k';
+        $('#convertQuality').value = '2';
+        $('#convertEmbedCover').checked = true;
+
+        // Show/hide options based on format
+        updateConvertOptionsForPaths(paths);
+
+        // Reset progress
+        $('#convertProgress').classList.add('d-none');
+        $('#convertProgressText').textContent = '0 / 0';
+
+        // Reset warning
+        $('#convertWarning').classList.add('d-none');
+
+        state.converting.clear();
+
+        bootstrap.Modal.getOrCreateInstance('#convertModal').show();
+    }
+
+    function openConvertModalForPath(path) {
+        openConvertModal([path]);
+    }
+
+    function updateConvertOptionsForPaths(paths) {
+        const format = $('#convertFormat').value;
+        const bitrateGroup = $('#convertBitrateGroup');
+        const qualityGroup = $('#convertQualityGroup');
+        const coverGroup = $('#convertCoverGroup');
+        const warning = $('#convertWarning');
+
+        // Bitrate applies to MP3, M4A
+        const showBitrate = ['mp3', 'm4a', 'opus'].includes(format);
+        bitrateGroup.style.display = showBitrate ? '' : 'none';
+
+        // Quality VBR applies only to MP3
+        const showQuality = format === 'mp3';
+        qualityGroup.style.display = showQuality ? '' : 'none';
+
+        // Cover embed not for WAV
+        const showCover = format !== 'wav';
+        coverGroup.style.display = showCover ? '' : 'none';
+
+        // Lossy-to-lossy warning
+        const lossy = ['mp3', 'm4a', 'opus', 'aac', 'ogg'];
+        const hasLossySource = paths.some((p) => {
+            const t = findTrack(p);
+            return t && lossy.includes((t.extension || '').replace('.', '').toLowerCase());
+        });
+        const lossyDest = lossy.includes(format);
+        if (hasLossySource && lossyDest) {
+            warning.classList.remove('d-none');
+        } else {
+            warning.classList.add('d-none');
+        }
+    }
+
+    async function applyConvert(paths = null) {
+        if (state.convertBusy) return;
+        if (paths === null) {
+            paths = [...state.selected];
+        }
+        if (paths.length === 0) return;
+
+        const format = $('#convertFormat').value;
+        const bitrate = $('#convertBitrate').value;
+        const quality = $('#convertQuality').value;
+        const embedCover = $('#convertEmbedCover').checked;
+
+        const options = { format, embed_cover: embedCover };
+        if (format === 'mp3') {
+            options.quality = parseInt(quality, 10);
+        } else if (format === 'm4a' || format === 'opus') {
+            options.bitrate = bitrate;
+        }
+
+        state.convertBusy = true;
+        $('#convertApplyBtn').disabled = true;
+        $('#convertCancelBtn').disabled = true;
+        $('#convertProgress').classList.remove('d-none');
+
+        const results = [];
+        let done = 0;
+
+        for (let i = 0; i < paths.length; i++) {
+            const path = paths[i];
+            const track = findTrack(path);
+            if (!track) continue;
+
+            $('#convertProgressText').textContent = `${done + 1} / ${paths.length}`;
+
+            try {
+                const res = await api('api/convert.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path, format, bitrate, quality, embed_cover: embedCover }),
+                });
+
+                if (res.success) {
+                    state.converting.set(path, {
+                        status: 'done',
+                        output: res.output_path,
+                    });
+                    results.push({
+                        path,
+                        output: res.output_path,
+                        success: true,
+                        warnings: res.warnings || [],
+                        metadata_transferred: res.metadata_transferred,
+                        cover_transferred: res.cover_transferred,
+                    });
+                } else {
+                    state.converting.set(path, {
+                        status: 'error',
+                        error: res.error || 'Unknown error',
+                    });
+                    results.push({
+                        path,
+                        success: false,
+                        error: res.error || 'Unknown error',
+                    });
+                }
+            } catch (err) {
+                state.converting.set(path, {
+                    status: 'error',
+                    error: err.message || 'Conversion failed',
+                });
+                results.push({
+                    path,
+                    success: false,
+                    error: err.message || 'Conversion failed',
+                });
+            }
+
+            done++;
+            $('#convertProgressText').textContent = `${done} / ${paths.length}`;
+        }
+
+        state.convertBusy = false;
+        $('#convertApplyBtn').disabled = false;
+        $('#convertCancelBtn').disabled = false;
+        $('#convertProgress').classList.add('d-none');
+
+        // Aggiorna la libreria per mostrare i file convertiti
+        await loadLibrary();
+        updateBulkBtn();
+
+        bootstrap.Modal.getInstance('#convertModal').hide();
+        showConvertResults(results);
+    }
+
+    function applyConvertForPath(path) {
+        applyConvert([path]);
+    }
+
+    function showConvertResults(results) {
+        const succeeded = results.filter((r) => r.success);
+        const failed = results.filter((r) => !r.success);
+
+        let summaryHtml = '';
+        if (succeeded.length > 0) {
+            summaryHtml += `<div class="alert alert-success mb-2"><i class="bi bi-check-circle-fill me-2"></i>${succeeded.length} conversione/i completata/e con successo.</div>`;
+        }
+        if (failed.length > 0) {
+            summaryHtml += `<div class="alert alert-danger mb-2"><i class="bi bi-x-circle-fill me-2"></i>${failed.length} conversione/i fallita/e.</div>`;
+        }
+
+        const listItems = results.map((r) => {
+            const name = r.path.split(/[\\/]/).pop();
+            if (r.success) {
+                const outName = r.output.split(/[\\/]/).pop();
+                const meta = r.metadata_transferred ? ' metadati OK' : ' metadati non trasferiti';
+                const cov = r.cover_transferred ? ' copertina OK' : ' copertina non trasferita';
+                const warns = r.warnings && r.warnings.length ? ` <span class="text-warning small">(${r.warnings.join('; ')})</span>` : '';
+                return `<div class="convert-result-item d-flex justify-content-between align-items-start mb-1 p-2 bg-light">
+                    <div><i class="bi bi-check2-circle text-success me-2"></i><strong>${esc(name)}</strong> → ${esc(outName)}${meta}${cov}${warns}</div>
+                </div>`;
+            } else {
+                return `<div class="convert-result-item d-flex justify-content-between align-items-start mb-1 p-2 bg-light bg-opacity-10 border border-danger border-opacity-25">
+                    <div><i class="bi bi-x-circle text-danger me-2"></i><strong>${esc(name)}</strong>: ${esc(r.error || 'Errore sconosciuto')}</div>
+                </div>`;
+            }
+        }).join('');
+
+        $('#convertResultsSummary').innerHTML = summaryHtml;
+        $('#convertResultsList').innerHTML = listItems || '<p class="text-muted">Nessun risultato.</p>';
+
+        bootstrap.Modal.getOrCreateInstance('#convertResultsModal').show();
+    }
+
+    /* ---------- Delete ---------- */
+    function openDeleteModal(paths = null) {
+        if (paths === null) {
+            paths = [...state.selected];
+        }
+
+        deletePaths = [...paths];
+        const count = paths.length;
+        if (count === 0) return;
+        $('#deleteCount').textContent = count;
+
+        // Build list of selected track names (escaped against XSS).
+        const listHtml = paths
+            .map((p) => {
+                const track = findTrack(p);
+                const name = track ? esc(track.filename || p.split(/[\\/]/).pop()) : esc(p.split(/[\\/]/).pop());
+                return `<div class="delete-list-item d-flex justify-content-between align-items-center mb-1 p-2 bg-light">
+                    <span class="text-truncate" style="max-width: 260px; display: inline-block;" title="${esc(name)}">${esc(name)}</span>
+                </div>`;
+            })
+            .join('') || '<p class="text-muted small">Nessuna traccia selezionata.</p>';
+        $('#deleteList').innerHTML = listHtml;
+
+        // Check if any selected track is currently playing.
+        const playingPath = currentPlayingPath();
+        const playingWarning = $('#deletePlayingWarning');
+        if (playingPath && paths.includes(playingPath)) {
+            playingWarning.classList.remove('d-none');
+        } else {
+            playingWarning.classList.add('d-none');
+        }
+
+        bootstrap.Modal.getOrCreateInstance('#deleteModal').show();
+    }
+
+    function openDeleteModalForPath(path) {
+        openDeleteModal([path]);
+    }
+
+    async function applyDelete(paths = null) {
+        if (state.deleteBusy) {
+            return;
+        }
+        if (paths === null) {
+            paths = [...state.selected];
+        }
+        if (paths.length === 0) {
+            return;
+        }
+
+        state.deleteBusy = true;
+        $('#deleteApplyBtn').disabled = true;
+        $('#deleteCancelBtn').disabled = true;
+
+        const results = [];
+        const successfullyDeleted = new Set();
+
+        try {
+            const res = await api('api/delete.php', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ paths }),
+            });
+
+            // Process deleted files.
+            for (const d of (res.deleted || [])) {
+                state.deleting.set(d.path, { status: 'done' });
+                successfullyDeleted.add(d.path);
+                const track = findTrack(d.path);
+                const name = d.name || (track ? track.filename : d.path.split(/[\\/]/).pop());
+                results.push({ path: d.path, name, success: true });
+            }
+
+            // Process errors.
+            for (const e of (res.errors || [])) {
+                state.deleting.set(e.path, { status: 'error', error: e.error });
+                const track = findTrack(e.path);
+                const name = e.name || (track ? track.filename : e.path.split(/[\\/]/).pop());
+                results.push({ path: e.path, name, success: false, error: e.error || 'Delete failed' });
+            }
+        } catch (err) {
+            // HTTP or JSON error: mark all remaining as failed.
+            for (const path of paths) {
+                if (!state.deleting.has(path) || state.deleting.get(path).status !== 'done') {
+                    state.deleting.set(path, { status: 'error', error: err.message || 'Request failed' });
+                    const track = findTrack(path);
+                    results.push({
+                        path,
+                        name: track ? track.filename : path.split(/[\\/]/).pop(),
+                        success: false,
+                        error: err.message || 'Request failed',
+                    });
+                }
+            }
+        }
+
+        state.deleteBusy = false;
+        $('#deleteApplyBtn').disabled = false;
+        $('#deleteCancelBtn').disabled = false;
+
+        bootstrap.Modal.getInstance('#deleteModal').hide();
+
+        // Aggiorna la libreria per mostrare i file rimanenti
+        await loadLibrary();
+        updateBulkBtn();
+
+        // Se il brano in riproduzione è stato eliminato, ferma la riproduzione.
+        const playingPath = currentPlayingPath();
+        if (successfullyDeleted.has(playingPath)) {
+            const audio = playerState.audio;
+            if (audio) {
+                audio.pause();
+                audio.src = '';
+                audio.load();
+            }
+            playerState.isPlaying = false;
+            playerState.currentIndex = -1;
+            updateMiniPlayerMeta(null);
+            updatePlaybackUi();
+        }
+
+        showDeleteResults(results);
+    }
+
+    function applyDeleteForPath(path) {
+        applyDelete([path]);
+    }
+
+    function showDeleteResults(results) {
+        const succeeded = results.filter((r) => r.success);
+        const failed = results.filter((r) => !r.success);
+
+        let summaryHtml = '';
+        if (succeeded.length > 0) {
+            summaryHtml += `<div class="alert alert-success mb-2"><i class="bi bi-check-circle-fill me-2"></i>${succeeded.length} file eliminato/i con successo.</div>`;
+        }
+        if (failed.length > 0) {
+            summaryHtml += `<div class="alert alert-danger mb-2"><i class="bi bi-x-circle-fill me-2"></i>${failed.length} errore/i durante l'eliminazione.</div>`;
+        }
+
+        const listItems = results.map((r) => {
+            if (r.success) {
+                return `<div class="delete-result-item d-flex justify-content-between align-items-start mb-1 p-2 bg-light">
+                    <div><i class="bi bi-check2-circle text-success me-2"></i><strong>${esc(r.name)}</strong> eliminato.</div>
+                </div>`;
+            } else {
+                return `<div class="delete-result-item d-flex justify-content-between align-items-start mb-1 p-2 bg-light bg-opacity-10 border border-danger border-opacity-25">
+                    <div><i class="bi bi-x-circle text-danger me-2"></i><strong>${esc(r.name)}</strong>: ${esc(r.error || 'Errore sconosciuto')}</div>
+                </div>`;
+            }
+        }).join('');
+
+        $('#deleteResultsSummary').innerHTML = summaryHtml;
+        $('#deleteResultsList').innerHTML = listItems || '<p class="text-muted">Nessun risultato.</p>';
+
+        bootstrap.Modal.getOrCreateInstance('#deleteResultsModal').show();
+    }
+
     /* ---------- Library tree interactions ---------- */
     function toggleArtistNode(key) {
         const node = document.querySelector(`[data-artist-node="${cssEscape(key)}"]`);
@@ -2289,6 +2676,21 @@ for (const t of state.tracks) {
         $('#bulkBtn').addEventListener('click', openBulkModal);
         $('#bulkApplyBtn').addEventListener('click', applyBulk);
         $('#bulkCancelBtn').addEventListener('click', discardBulkChanges);
+        $('#bulkConvertBtn').addEventListener('click', () => openConvertModal());
+        $('#bulkDeleteBtn').addEventListener('click', () => openDeleteModal());
+
+        $('#convertFormat').addEventListener('change', () => updateConvertOptionsForPaths(convertPaths));
+        $('#convertApplyBtn').addEventListener('click', () => applyConvert(convertPaths));
+        $('#convertCancelBtn').addEventListener('click', () => {
+            state.converting.clear();
+        });
+
+        $('#deleteApplyBtn').addEventListener('click', () => {
+            applyDelete(deletePaths);
+        });
+        $('#deleteCancelBtn').addEventListener('click', () => {
+            state.deleting.clear();
+        });
 
         $('#coverApplyBtn').addEventListener('click', applyCover);
 
