@@ -228,7 +228,7 @@
     </div>
 
     <div class="footer-center">
-        <span> V.1.2.0</span>
+        <span> V.1.3.0</span>
     </div>
 
     <div class="footer-right">
