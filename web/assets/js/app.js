@@ -2242,9 +2242,33 @@ for (const t of state.tracks) {
         $('#convertCancelBtn').disabled = false;
         $('#convertProgress').classList.add('d-none');
 
-        // Aggiorna la libreria per mostrare i file convertiti
-        await loadLibrary();
+        // Aggiorna la libreria localmente: aggiunge i file convertiti come nuovi
+        // oggetti track, senza rimuovere gli originali né ricaricare la libreria.
+        for (const r of results) {
+            if (!r.success) continue;
+            const original = state.tracks.find((t) => t.path === r.path);
+            if (!original) continue;
+            const outputPath = r.output;
+            // Evita duplicati dello stesso output path.
+            if (state.tracks.some((t) => t.path === outputPath)) continue;
+            const dot = outputPath.lastIndexOf('.');
+            const newExt = dot >= 0 ? outputPath.slice(dot).toLowerCase() : '';
+            const converted = {
+                ...original,
+                path: outputPath,
+                filename: basename(outputPath),
+                extension: newExt,
+                has_cover: !!r.cover_transferred,
+                coverVersion: (original.coverVersion || 0) + 1,
+            };
+            state.tracks.push(converted);
+        }
+
+        computeTotals();
+        renderView();
         updateBulkBtn();
+
+        if (state.currentPath) refreshDetails(state.currentPath);
 
         bootstrap.Modal.getInstance('#convertModal').hide();
         showConvertResults(results);
@@ -2346,8 +2370,9 @@ for (const t of state.tracks) {
         const results = [];
         const successfullyDeleted = new Set();
 
+        let res = null;
         try {
-            const res = await api('api/delete.php', {
+            res = await api('api/delete.php', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ paths }),
@@ -2391,9 +2416,36 @@ for (const t of state.tracks) {
 
         bootstrap.Modal.getInstance('#deleteModal').hide();
 
-        // Aggiorna la libreria per mostrare i file rimanenti
-        await loadLibrary();
+        // Rimuove solo le tracce effettivamente eliminate, senza ricaricare
+        // l'intera libreria. Usa original (percorso inviato dal client) per
+        // identificare univocamente il file, evitando ambiguità con omonimi.
+        const deletedPaths = new Set();
+        if (res && res.deleted) {
+            for (const d of res.deleted) {
+                deletedPaths.add(d.original || d.path);
+            }
+        }
+        // Fallback compatibile: se original non è presente nella risposta,
+        // matcha il basename solo tra i percorsi effettivamente inviati.
+        if (deletedPaths.size === 0 && res && res.deleted) {
+            for (const d of res.deleted) {
+                const match = paths.find((p) => basename(p) === d.path);
+                if (match) deletedPaths.add(match);
+            }
+        }
+
+        state.tracks = state.tracks.filter((t) => !deletedPaths.has(t.path));
+        deletedPaths.forEach((p) => state.selected.delete(p));
+
+        computeTotals();
+        renderView();
         updateBulkBtn();
+
+        // Se il file eliminato era quello visualizzato, svuota il pannello.
+        if (state.currentPath && deletedPaths.has(state.currentPath)) {
+            state.currentPath = null;
+            activeDetailsContainer().innerHTML = '<div class="empty-state"><i class="bi bi-music-note-beamed"></i><p>Select a track to edit it</p></div>';
+        }
 
         // Se il brano in riproduzione è stato eliminato, ferma la riproduzione.
         const playingPath = currentPlayingPath();

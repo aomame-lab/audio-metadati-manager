@@ -64,9 +64,10 @@ foreach ($paths as $rawPath) {
     $normalized = strtolower(trim($rawPath));
     if (isset($seen[$normalized])) {
         $errors[] = [
-            'path'  => basename($rawPath),
-            'name'  => basename($rawPath),
-            'error' => 'Duplicate path',
+            'path'   => basename($rawPath),
+            'name'   => basename($rawPath),
+            'original' => $rawPath,
+            'error'  => 'Duplicate path',
         ];
         continue;
     }
@@ -76,9 +77,10 @@ foreach ($paths as $rawPath) {
     $ext = strtolower(strrchr($rawPath, '.'));
     if ($ext === false || !in_array($ext, $allowedExtensions, true)) {
         $errors[] = [
-            'path'  => basename($rawPath),
-            'name'  => basename($rawPath),
-            'error' => 'Unsupported file type',
+            'path'   => basename($rawPath),
+            'name'   => basename($rawPath),
+            'original' => $rawPath,
+            'error'  => 'Unsupported file type',
         ];
         continue;
     }
@@ -86,9 +88,10 @@ foreach ($paths as $rawPath) {
     // Rifiuta symlink sul path originale.
     if (is_link($rawPath)) {
         $errors[] = [
-            'path'  => basename($rawPath),
-            'name'  => basename($rawPath),
-            'error' => 'Symlinks are not allowed',
+            'path'   => basename($rawPath),
+            'name'   => basename($rawPath),
+            'original' => $rawPath,
+            'error'  => 'Symlinks are not allowed',
         ];
         continue;
     }
@@ -97,9 +100,10 @@ foreach ($paths as $rawPath) {
     $real = resolve_in_library($rawPath);
     if ($real === null || !is_file($real)) {
         $errors[] = [
-            'path'  => basename($rawPath),
-            'name'  => basename($rawPath),
-            'error' => 'Invalid audio file',
+            'path'   => basename($rawPath),
+            'name'   => basename($rawPath),
+            'original' => $rawPath,
+            'error'  => 'Invalid audio file',
         ];
         continue;
     }
@@ -116,9 +120,10 @@ foreach ($paths as $rawPath) {
     }
     if (!$parentInRoot) {
         $errors[] = [
-            'path'  => basename($rawPath),
-            'name'  => basename($rawPath),
-            'error' => 'Parent folder outside library',
+            'path'   => basename($rawPath),
+            'name'   => basename($rawPath),
+            'original' => $rawPath,
+            'error'  => 'Parent folder outside library',
         ];
         continue;
     }
@@ -129,21 +134,24 @@ foreach ($paths as $rawPath) {
             $error = error_get_last();
             $msg   = $error !== false ? $error['message'] : 'Unable to delete file';
             $errors[] = [
-                'path'  => basename($rawPath),
-                'name'  => basename($rawPath),
-                'error' => $msg,
+                'path'   => basename($rawPath),
+                'name'   => basename($rawPath),
+                'original' => $rawPath,
+                'error'  => $msg,
             ];
             continue;
         }
         $deleted[] = [
-            'path' => basename($rawPath),
-            'name' => basename($rawPath),
+            'path'   => basename($rawPath),
+            'name'   => basename($rawPath),
+            'original' => $rawPath,
         ];
     } catch (Throwable $e) {
         $errors[] = [
-            'path'  => basename($rawPath),
-            'name'  => basename($rawPath),
-            'error' => 'Unexpected error',
+            'path'   => basename($rawPath),
+            'name'   => basename($rawPath),
+            'original' => $rawPath,
+            'error'  => 'Unexpected error',
         ];
     }
 }
